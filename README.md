@@ -1,8 +1,24 @@
-# SONiVERSE Binaural
+# SONiVERSE RenderCore
 
 [简体中文](README.zh-CN.md)
 
-Render decoded 48 kHz sources to stereo headphones in Rust. This standalone subset of SONiVERSE SUPERENCODER 4.6.5 keeps calibrated **D1** and its optional **R3 direct-path ray tracing**. It uses the measured SADIE II D1 responses.
+**SONiVERSE RenderCore** is a new Rust binaural rendering system developed by **Jason**, a member of **SONiVERSE STUDIO**. It renders decoded audio and sound-source positions to two-channel headphone audio. The rendering core is already integrated into **SONiVERSE SUPERENCODER 4.6.5**, where it drives both real-time binaural playback and binaural export. In the app, choose **Binaural Rendering → SONiVERSE Immersive Render → D1**. D1 is the baseline; R3 is an optional direct-path refinement, not a separate HRTF.
+
+This repository publishes only the standalone **D1 and R3** implementation, not the full SuperEncoder application.
+
+## Technical specifications
+
+| Area | Implementation |
+| --- | --- |
+| Audio I/O | 48 kHz interleaved 32-bit floating-point PCM. Input is decoded audio with source routes and time-stamped positions; output is two interleaved headphone channels. No built-in resampling or loudness normalization. |
+| Measured HRTF | University of York SADIE II D1 (KU 100). The embedded `SVHRTF02` bank contains 794 measured directions, two 256-tap HRIRs per direction, and per-ear delay data. A single bank-wide gain preserves relative left/right levels. See [data provenance](NOTICE.md). |
+| D1 convolution | 512-point overlap-save FFT with an internal hop of 128 frames (2.67 ms at 48 kHz). The stream API accepts consecutive blocks of different sizes. The internal hop is not end-to-end playback latency. |
+| Position and motion | Azimuth −180° to +180° (positive left), elevation −90° to +90° (positive up). The API accepts authored Cartesian or spherical trajectories. Renderer state carries across blocks; the caller queries `delay()` and drains the tail on completion. |
+| R3 direct-path tracking | Optional via `d1_direct_rays`. On eligible moving objects, R3 selects a direction slightly ahead within the current authored segment, capped at eight internal hops (21.33 ms). It does not add PCM buffering or simulate acoustic propagation delay. Guards avoid tracking ahead across jumps or through the listener. Beds and LFE retain D1 routing. |
+| LFE | Dedicated 120 Hz low-pass path with delay alignment. |
+| Listening examples | 48 kHz, stereo, 16-bit PCM WAV. Both variants use the same synthetic source and trajectory, with linked stereo RMS matching for comparison. |
+
+For the initial release, six regression tests passed, and 20 paired render cases matched the corresponding SuperEncoder 4.6.5 core sample-for-sample. These are engineering checks, not a guarantee of the same perceived localization for every listener.
 
 ## Hear the same moving source
 
@@ -26,7 +42,7 @@ Use a new directory for the demo and a new file for render. The render command t
 
 ## Rust API
 
-Add a local checkout with `cargo add --path ../SONiVERSE-Binaural` in a sibling Rust project.
+Add a local checkout with `cargo add --path ../SONiVERSE-RenderCore` in a sibling Rust project.
 
 ```rust
 use soniverse_binaural::{Renderer, Settings, adm::{AdmScene, Position, Route, polar}};

@@ -20,6 +20,19 @@
 
 This repository distributes the standalone rendering core, not the entire SuperEncoder application. Your application handles media decoding and resampling, parsing master files into scene metadata, audio devices, file writers and delivery codecs. The current standalone build uses its embedded HRTF bank; it does not load arbitrary SOFA files.
 
+## SONiVERSE direct-path sound tracing
+
+SONiVERSE STUDIO developed this engine component to address **angular lag in moving headphone sources**. A block-based binaural renderer cannot update its directional filters at every sample. If it always aims the filter at the start of a block or direction update, that filter can lag behind the authored motion as it is held and blended into the stream. RenderCore chooses a better direction from the trajectory already supplied by the project. It does not move the authored object or predict what a live source will do next.
+
+1. **Resolve the direct bearing.** For each eligible moving object, evaluate its time-stamped route and express the direction from the listener to the source as a unit vector. The bearing drives the left and right ear filters. This stage is directional, not a distance or time-of-flight simulation.
+2. **Aim within the filter update window.** At 48 kHz, each internal hop is 128 frames (about 2.67 ms). When a filter refresh is needed, sample the authored bearing up to one hop ahead to estimate local angular motion. Use that estimate to aim nearer the middle of the effective filter hold and transition. The lookahead is capped at eight hops (about 21.33 ms) and cannot extend beyond the current authored segment. Only metadata is sampled ahead; no extra PCM buffering is introduced by tracing.
+3. **Back off around discontinuities.** If motion is too small or too abrupt for a reliable estimate, there is no safe remaining segment, or extrapolation could swing the bearing across the listener, use the current bearing instead. A hard jump must not be heard ahead of its authored time. Fixed beds and LFE are not traced.
+4. **Update the ear filters smoothly.** Interpolate the measured responses around the chosen direction, with per-ear delay handled separately from the aligned filters. Transition between filter states and convolve the audio into left and right outputs. This uses the same measured HRTF bank throughout; tracing changes the direction queried from it, not the measurements.
+
+**What we measured.** In one authored-arc fixture, midpoint control-direction RMS error fell from **0.361° to 0.154°** with tracing enabled (about **57% lower**). This is an angular control measurement for that fixture, not a measured change in human localization, a cross-device latency figure, or a Dolby comparison. Use the headphone demo to judge motion by ear.
+
+This implementation traces the direct bearing only. It does not cast rays into a room mesh, model walls, occlusion or reflections, track the listener's head, or derive a personal HRTF.
+
 ## Integrate into your project
 
 1. **Add the dependency.** Clone this repository and pin the revision you validated. In your application's `Cargo.toml`, point the dependency at that checkout. The Cargo package is `soniverse-binaural`; its Rust import is `soniverse_binaural`. It is not published to crates.io.

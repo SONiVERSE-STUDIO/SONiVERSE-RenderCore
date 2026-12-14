@@ -20,7 +20,7 @@
 
 This repository distributes the standalone rendering core, not the entire SuperEncoder application. Your application handles media decoding and resampling, parsing master files into scene metadata, audio devices, file writers and delivery codecs. The current standalone build uses its embedded HRTF bank; it does not load arbitrary SOFA files.
 
-## SONiVERSE 逐向稳像: Motion-aware direction compensation
+## SONiVERSE 声迹对位: Motion-aware direction compensation
 
 SONiVERSE STUDIO developed this engine component to address **angular lag in moving headphone sources**. A block-based binaural renderer cannot update its directional filters at every sample. If it always aims the filter at the start of a block or direction update, that filter can lag behind the authored motion as it is held and blended into the stream. RenderCore chooses a better direction from the trajectory already supplied by the project. It does not move the authored object or predict what a live source will do next.
 

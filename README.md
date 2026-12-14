@@ -14,13 +14,13 @@
 | Spatial scene | Zero-based source routing, fixed or moving object positions, linear gains, bed routing and LFE. Source positions may be Cartesian or spherical. |
 | Coordinates | Cartesian order: right, front, up. Authored spherical angles: azimuth positive left, elevation positive up. The `polar()` helper takes a right-positive azimuth, so negate the authored azimuth when calling it. |
 | Measured HRTF | Embedded University of York SADIE II measurements using a Neumann KU 100 dummy head: 794 directions, 256 HRIR taps per ear and direction, per-ear delay metadata and a single bank-wide gain. [Data provenance and licensing](NOTICE.md). |
-| Rendering | Direction-dependent binaural convolution and motion-aware direction compensation for supported trajectories. 512-point overlap-save FFT with an internal 128-frame hop (about 2.67 ms at 48 kHz). The hop is **not** end-to-end device latency. |
+| Rendering | Direction-dependent binaural convolution and moving-source direction compensation for supported trajectories. 512-point overlap-save FFT with an internal 128-frame hop (about 2.67 ms at 48 kHz). The hop is **not** end-to-end device latency. |
 | Low frequencies | Separate delay-aligned LFE path with a 120 Hz low-pass filter. |
 | Runtime | Rust 1.98 or newer, Cargo, and a native linker. Initial build and tests were verified on Windows x64; qualify other targets in your own CI. |
 
 This repository distributes the standalone rendering core, not the entire SuperEncoder application. Your application handles media decoding and resampling, parsing master files into scene metadata, audio devices, file writers and delivery codecs. The current standalone build uses its embedded HRTF bank; it does not load arbitrary SOFA files.
 
-## SONiVERSE 声迹对位: Motion-aware direction compensation
+## Moving-source direction compensation
 
 SONiVERSE STUDIO developed this engine component to address **angular lag in moving headphone sources**. A block-based binaural renderer cannot update its directional filters at every sample. If it always aims the filter at the start of a block or direction update, that filter can lag behind the authored motion as it is held and blended into the stream. RenderCore chooses a better direction from the trajectory already supplied by the project. It does not move the authored object or predict what a live source will do next.
 

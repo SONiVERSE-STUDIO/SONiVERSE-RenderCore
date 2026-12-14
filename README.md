@@ -2,89 +2,91 @@
 
 [简体中文](README.zh-CN.md)
 
-**SONiVERSE RenderCore** is a new Rust binaural rendering system developed by **Jason**, a member of **SONiVERSE STUDIO**. It renders decoded audio and sound-source positions to two-channel headphone audio. The rendering core is already integrated into **SONiVERSE SUPERENCODER 4.6.5**, where it drives both real-time binaural playback and binaural export. In the app, choose **Binaural Rendering → SONiVERSE Immersive Render → D1**. D1 is the baseline; R3 is an optional direct-path refinement, not a separate HRTF.
+**RenderCore** is a new Rust binaural rendering system developed at **SONiVERSE STUDIO** by team member **Jason**. It turns decoded audio and authored source positions into a two-channel headphone mix, preserving directional cues for fixed and moving sources. The core is already integrated into **SONiVERSE SUPERENCODER 4.6.5** for real-time binaural playback and offline binaural export.
 
-This repository publishes only the standalone **D1 and R3** implementation, not the full SuperEncoder application.
+**RenderCore is an independent implementation. It does not use or require Dolby's binaural rendering technology, SDKs, or HRTF data, and is not affiliated with, certified by, or endorsed by Dolby.**
 
-## Technical specifications
+## Capabilities and specifications
 
-| Area | Implementation |
+| Area | Specification |
 | --- | --- |
-| Audio I/O | 48 kHz interleaved 32-bit floating-point PCM. Input is decoded audio with source routes and time-stamped positions; output is two interleaved headphone channels. No built-in resampling or loudness normalization. |
-| Measured HRTF | University of York SADIE II D1 (KU 100). The embedded `SVHRTF02` bank contains 794 measured directions, two 256-tap HRIRs per direction, and per-ear delay data. A single bank-wide gain preserves relative left/right levels. See [data provenance](NOTICE.md). |
-| D1 convolution | 512-point overlap-save FFT with an internal hop of 128 frames (2.67 ms at 48 kHz). The stream API accepts consecutive blocks of different sizes. The internal hop is not end-to-end playback latency. |
-| Position and motion | Azimuth −180° to +180° (positive left), elevation −90° to +90° (positive up). The API accepts authored Cartesian or spherical trajectories. Renderer state carries across blocks; the caller queries `delay()` and drains the tail on completion. |
-| R3 direct-path tracking | Optional via `d1_direct_rays`. On eligible moving objects, R3 selects a direction slightly ahead within the current authored segment, capped at eight internal hops (21.33 ms). It does not add PCM buffering or simulate acoustic propagation delay. Guards avoid tracking ahead across jumps or through the listener. Beds and LFE retain D1 routing. |
-| LFE | Dedicated 120 Hz low-pass path with delay alignment. |
-| Listening examples | 48 kHz, stereo, 16-bit PCM WAV. Both variants use the same synthetic source and trajectory, with linked stereo RMS matching for comparison. |
+| Audio interface | Interleaved finite Float32 PCM at 48 kHz in; interleaved Float32 stereo (left/right) at 48 kHz out. |
+| Spatial scene | Zero-based source routing, fixed or moving object positions, linear gains, bed routing and LFE. Source positions may be Cartesian or spherical. |
+| Coordinates | Cartesian order: right, front, up. Authored spherical angles: azimuth positive left, elevation positive up. The `polar()` helper takes a right-positive azimuth, so negate the authored azimuth when calling it. |
+| Measured HRTF | Embedded University of York SADIE II measurements using a Neumann KU 100 dummy head: 794 directions, 256 HRIR taps per ear and direction, per-ear delay metadata and a single bank-wide gain. [Data provenance and licensing](NOTICE.md). |
+| Rendering | Direction-dependent binaural convolution and direct-path trajectory tracking for supported motion. 512-point overlap-save FFT with an internal 128-frame hop (about 2.67 ms at 48 kHz). The hop is **not** end-to-end device latency. |
+| Low frequencies | Separate delay-aligned LFE path with a 120 Hz low-pass filter. |
+| Runtime | Rust 1.98 or newer, Cargo, and a native linker. Initial build and tests were verified on Windows x64; qualify other targets in your own CI. |
 
-For the initial release, six regression tests passed, and 20 paired render cases matched the corresponding SuperEncoder 4.6.5 core sample-for-sample. These are engineering checks, not a guarantee of the same perceived localization for every listener.
+This repository distributes the standalone rendering core, not the entire SuperEncoder application. Your application handles media decoding and resampling, parsing master files into scene metadata, audio devices, file writers and delivery codecs. The current standalone build uses its embedded HRTF bank; it does not load arbitrary SOFA files.
 
-## Hear the same moving source
+## Integrate into your project
 
-[Download D1](samples/orbit-d1.wav) · [Download D1 with R3](samples/orbit-d1-r3.wav)
+1. **Add the dependency.** Clone this repository and pin the revision you validated. In your application's `Cargo.toml`, point the dependency at that checkout. The Cargo package is `soniverse-binaural`; its Rust import is `soniverse_binaural`. It is not published to crates.io.
+2. **Prepare audio and scene metadata.** Decode and, if needed, resample to interleaved 48 kHz Float32. Create an `AdmScene` with input channel count and zero-based `Route` entries. For moving sources, supply time-ordered `Position` values in seconds with explicit durations and linear gains.
+3. **Render in order.** Construct a `Renderer` per continuous stream, outside the audio callback. Pass consecutive blocks and their cumulative timeline positions to `process_into()`. Reserve two output samples per input frame. Its return value counts **samples**, while `delay()` counts **frames**.
+4. **Choose the output lifecycle.** In real time, feed the returned stereo samples to your output device and account for algorithm and device buffering separately. Do not trim delay on every block. For offline export, append `tail()` once, compensate the common delay once if alignment is needed, and check peaks before encoding. Reinitialize the renderer after a seek or discontinuity.
 
-Use ordinary stereo headphones at low volume with extra spatial processing off. The source moves left → front → right → back → left over eight seconds. Listen for continuity as it crosses the front and rear. Differences can be subtle and depend on the listener.
-
-The [demo generator](src/main.rs) creates identical synthetic noise and chirp bursts (seed 42) and the same trajectory for both renders. Each stereo pair gets one linked gain to match combined RMS to 0.04 before 16-bit WAV conversion. No recordings are used. The library does not apply this demo gain.
-
-## Run locally
-
-Use Rust 1.98 or later with Cargo and a working native linker. Cargo downloads one dependency on first build. Tested on Windows x64 with Rust 1.99.1. Run from the checkout.
-
-```sh
-cargo test --locked --release
-cargo run --locked --release -- demo my-listening-set
-cargo run --locked --release -- render mono.f32 stereo.f32 60 20
+```toml
+[dependencies]
+soniverse-binaural = { path = "../SONiVERSE-RenderCore" }
 ```
 
-Use a new directory for the demo and a new file for render. The render command takes **headerless little-endian float32 mono at 48 kHz** and writes headerless stereo at the same rate, including the tail after trimming common delay. The last two arguments are azimuth (−180 to 180 degrees, positive left) and elevation (−90 to 90, positive up). This in-memory utility uses a fixed D1 source. For streaming and automation use the library. Leave headroom and check for peaks before integer conversion.
-
-## Rust API
-
-Add a local checkout with `cargo add --path ../SONiVERSE-RenderCore` in a sibling Rust project.
+With those dependencies in place, this example renders one source to a stereo buffer:
 
 ```rust
-use soniverse_binaural::{Renderer, Settings, adm::{AdmScene, Position, Route, polar}};
+use soniverse_binaural::{adm::{polar, AdmScene, Position, Route}, Renderer, Settings};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let point = |t, duration, az: f64| Position {
-        time: t, duration, xyz: polar(-az, 0.0),
-        spherical: Some([az, 0.0, 1.0]), gain: 1.0, ..Default::default()
+    let source = Position {
+        time: 0.0,
+        duration: 1.0,
+        gain: 1.0,
+        xyz: polar(-30.0, 10.0),
+        spherical: Some([30.0, 10.0, 1.0]),
+        ..Default::default()
     };
     let scene = AdmScene {
-        sample_rate: 48000, channels: 1, frames: 48000,
-        routes: vec![Route {
-            positions: vec![point(0.0, 0.01, 60.0), point(0.01, 0.99, -60.0)],
-            ..Default::default()
-        }],
+        sample_rate: 48_000,
+        channels: 1,
+        frames: 48_000,
+        routes: vec![Route { channel: 0, positions: vec![source], ..Default::default() }],
     };
-    let settings = Settings { d1_direct_rays: true };
-    let mut engine = Renderer::new(&scene, &settings)?;
-    let mut mono = vec![0.0; 48000];
-    mono[0] = 0.1;
+
+    let mut renderer = Renderer::new(&scene, &Settings::default())?;
+    let mut input = vec![0.0_f32; 48_000];
+    input[0] = 0.1;
     let mut stereo = Vec::new();
-    let mut block = [0.0; 1024];
-    for (i, x) in mono.chunks(512).enumerate() {
-        let used = engine.process_into(x, (i * 512) as f64 / 48000.0, &mut block)?;
-        stereo.extend_from_slice(&block[..used]);
+    let mut output = [0.0_f32; 1024];
+
+    for (i, block) in input.chunks(512).enumerate() {
+        let seconds = (i * 512) as f64 / 48_000.0;
+        let samples_written = renderer.process_into(block, seconds, &mut output)?;
+        stereo.extend_from_slice(&output[..samples_written]);
     }
-    stereo.extend(engine.tail()?);
-    stereo.drain(..2 * engine.delay());
-    assert!(stereo.iter().any(|x| x.abs() > 0.0));
+
+    // Offline only: append the tail and compensate the common delay once.
+    let delay_frames = renderer.delay();
+    stereo.extend(renderer.tail()?);
+    stereo.drain(..2 * delay_frames);
+    assert!(stereo.iter().any(|sample| sample.abs() > 0.0));
     Ok(())
 }
 ```
 
-- Use one renderer per continuous stream. Prepare it outside the device callback. Supply finite interleaved samples, zero-based route indices and positions ordered by start time in seconds. Set duration and linear gain explicitly. Non-jump blocks interpolate from the prior position over their duration. For Cartesian data use right/front/up. For spherical data set both fields as shown. The helper `polar` takes a right-positive angle.
-- Supply two output samples per input frame. The return count is **samples**, while `delay()` is **frames**. Pass consecutive blocks from one timeline. Recreate the renderer after a discontinuity. Drain once on completion. Keep delay for real-time scheduling and compensate only once for aligned files.
+For non-Rust hosts, keep the Rust engine in a native wrapper and expose a small C ABI or a sidecar process. This repository does not ship that bridge.
 
-## Scope
+## Test and listen
 
-D1 is the default. Set `d1_direct_rays` to true to enable R3 for object motion. It tracks the direct source-to-listener direction, accounts for interpolation and guards against anticipating jumps or extrapolating through the listener. Fixed beds and LFE keep their D1 routing. There is no scene geometry, occlusion or reflected sound. The trajectory tests measure control directions, not perceived localization.
+```sh
+cargo test --locked --release
+cargo run --locked --release -- render mono.f32 stereo.f32 60 20
+```
 
-This subset uses the application's standard Mid processing. It accepts decoded PCM and route data. It does not parse master files, load arbitrary SOFA files, control devices or encode delivery formats. See [streaming tests](tests/stream.rs).
+The CLI accepts headerless mono little-endian Float32 PCM at 48 kHz and writes headerless interleaved stereo at 48 kHz. The last two arguments are azimuth and elevation in degrees. Use a new output filename. See the [streaming tests](tests/stream.rs) for scene and block handling.
 
-## Licensing
+[Download the RenderCore headphone demo](samples/orbit-d1-r3.wav) · 48 kHz / 16-bit stereo WAV. Over eight seconds, the same synthetic sound circles the listener. Try stereo headphones at low volume with any additional spatial processing turned off. Localization varies by listener and headphone fit.
 
-The [MIT license](LICENSE) covers SONiVERSE STUDIO's own code. The modified York data and libear-derived coordinate conversion retain [Apache-2.0](licenses/Apache-2.0.txt). Keep the [notices](NOTICE.md) with the data and rendered examples. The examples demonstrate this implementation only.
+## License and attribution
+
+SONiVERSE STUDIO’s own code is [MIT licensed](LICENSE). The University of York dataset and libear-derived coordinate math retain their applicable [Apache-2.0 terms](licenses/Apache-2.0.txt). Read and retain the [third-party notices](NOTICE.md) when redistributing those materials.

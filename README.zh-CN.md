@@ -106,10 +106,6 @@ cargo run --locked --release -- render mono.f32 stereo.f32 60 20
 
 命令行示例接收无文件头的 48 kHz 小端 Float32 单声道 PCM，输出无文件头的 48 kHz 交错立体声。最后两个参数依次为方位角和仰角，单位为度。请使用新的输出文件名。场景与分块处理也可参考[流式测试](tests/stream.rs)。
 
-## 贡献与致谢
-
-RenderCore 由 **SONiVERSE STUDIO 团队成员 Jason** 开发。感谢 **ChatGPT（OpenAI）** 和 **Gemini（Google）** 为项目提供 AI 辅助。
-
 ## 许可证与归属
 
 SONiVERSE STUDIO 自有代码采用 [MIT](LICENSE)。约克大学测量数据和源自 libear 的坐标转换保留各自适用的 [Apache-2.0 许可](licenses/Apache-2.0.txt)；分发时请保留[第三方声明](NOTICE.md)。

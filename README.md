@@ -1,10 +1,16 @@
-# SONiVERSE RenderCore
+<h1 align="center">SONiVERSE RenderCore</h1>
 
-[简体中文](README.zh-CN.md)
+<p align="center">
+  <a href="README.zh-CN.md">简体中文</a> ·
+  <a href="#capabilities-and-specifications">Specifications</a> ·
+  <a href="#moving-source-direction-compensation">Direction compensation</a> ·
+  <a href="#integrate-into-your-project">Integration</a> ·
+  <a href="#test-and-listen">Tests &amp; listening</a>
+</p>
 
 **RenderCore** is a new Rust binaural rendering system developed at **SONiVERSE STUDIO** by team member **Jason**. It turns decoded audio and authored source positions into a two-channel headphone mix, preserving directional cues for fixed and moving sources. The core is already integrated into **SONiVERSE SUPERENCODER 4.6.5** for real-time binaural playback and offline binaural export.
 
-**RenderCore is an independent implementation. It does not use or require Dolby's binaural rendering technology, SDKs, or HRTF data, and is not affiliated with, certified by, or endorsed by Dolby.**
+> **RenderCore is an independent implementation. It does not use or require Dolby's binaural rendering technology, SDKs, or HRTF data, and is not affiliated with, certified by, or endorsed by Dolby.**
 
 ## Capabilities and specifications
 
@@ -29,7 +35,7 @@ SONiVERSE STUDIO developed this engine component to address **angular lag in mov
 3. **Back off around discontinuities.** If motion is too small or too abrupt for a reliable estimate, there is no safe remaining segment, or the lookahead direction would swing across the listener, use the current bearing instead. The guard is designed to avoid anticipating authored jumps. Fixed beds and LFE are not traced.
 4. **Update the ear filters smoothly.** Interpolate the measured responses around the chosen direction, with per-ear delay handled separately from the aligned filters. Transition between filter states and convolve the audio into left and right outputs. This uses the same measured HRTF bank throughout; tracing changes the direction queried from it, not the measurements.
 
-**What we measured.** In one authored-arc fixture, midpoint control-direction RMS error fell from **0.361° to 0.154°** with motion compensation enabled (about **57% lower**). This is an angular control measurement for that fixture, not a measured change in human localization, a cross-device latency figure, or a Dolby comparison. Use the headphone demo to judge motion by ear.
+> **What we measured.** In one authored-arc fixture, midpoint control-direction RMS error fell from **0.361° to 0.154°** with motion compensation enabled (about **57% lower**). This is an angular control measurement for that fixture, not a measured change in human localization, a cross-device latency figure, or a Dolby comparison. Use the headphone demo to judge motion by ear.
 
 This implementation traces the direct bearing only. It does not cast rays into a room mesh, model walls, occlusion or reflections, track the listener's head, or derive a personal HRTF.
 
@@ -91,14 +97,14 @@ For non-Rust hosts, keep the Rust engine in a native wrapper and expose a small 
 
 ## Test and listen
 
+> [Download the RenderCore headphone demo](samples/orbit-d1-r3.wav) · 48 kHz / 16-bit stereo WAV. Over eight seconds, the same synthetic sound circles the listener. Try stereo headphones at low volume with any additional spatial processing turned off. Localization varies by listener and headphone fit.
+
 ```sh
 cargo test --locked --release
 cargo run --locked --release -- render mono.f32 stereo.f32 60 20
 ```
 
 The CLI accepts headerless mono little-endian Float32 PCM at 48 kHz and writes headerless interleaved stereo at 48 kHz. The last two arguments are azimuth and elevation in degrees. Use a new output filename. See the [streaming tests](tests/stream.rs) for scene and block handling.
-
-[Download the RenderCore headphone demo](samples/orbit-d1-r3.wav) · 48 kHz / 16-bit stereo WAV. Over eight seconds, the same synthetic sound circles the listener. Try stereo headphones at low volume with any additional spatial processing turned off. Localization varies by listener and headphone fit.
 
 ## License and attribution
 

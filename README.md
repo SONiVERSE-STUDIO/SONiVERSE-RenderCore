@@ -106,6 +106,10 @@ cargo run --locked --release -- render mono.f32 stereo.f32 60 20
 
 The CLI accepts headerless mono little-endian Float32 PCM at 48 kHz and writes headerless interleaved stereo at 48 kHz. The last two arguments are azimuth and elevation in degrees. Use a new output filename. See the [streaming tests](tests/stream.rs) for scene and block handling.
 
+## Contributions and acknowledgments
+
+RenderCore was developed by **Jason at SONiVERSE STUDIO**. Thanks to **ChatGPT (OpenAI)** and **Gemini (Google)** for AI assistance on the project.
+
 ## License and attribution
 
 SONiVERSE STUDIO’s own code is [MIT licensed](LICENSE). The University of York dataset and libear-derived coordinate math retain their applicable [Apache-2.0 terms](licenses/Apache-2.0.txt). Read and retain the [third-party notices](NOTICE.md) when redistributing those materials.

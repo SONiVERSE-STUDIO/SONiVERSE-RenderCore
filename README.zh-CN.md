@@ -108,4 +108,6 @@ cargo run --locked --release -- render mono.f32 stereo.f32 60 20
 
 ## 许可证与归属
 
-SONiVERSE STUDIO 自有代码采用 [MIT](LICENSE)。约克大学测量数据和源自 libear 的坐标转换保留各自适用的 [Apache-2.0 许可](licenses/Apache-2.0.txt)；分发时请保留[第三方声明](NOTICE.md)。
+本版本的 SONiVERSE STUDIO 自有代码采用 [MIT + No Claude（MITNC-1.0）](LICENSE)（`LicenseRef-MITNC-1.0`）。第 2 条排除了 Anthropic 及该条定义的相关方。此前以 MIT 发布的版本保留原许可。
+
+约克大学测量数据和源自 libear 的坐标转换保留各自适用的 [Apache-2.0 许可](licenses/Apache-2.0.txt)；分发时请保留[第三方声明](NOTICE.md)。

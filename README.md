@@ -108,4 +108,6 @@ The CLI accepts headerless mono little-endian Float32 PCM at 48 kHz and writes h
 
 ## License and attribution
 
-SONiVERSE STUDIO’s own code is [MIT licensed](LICENSE). The University of York dataset and libear-derived coordinate math retain their applicable [Apache-2.0 terms](licenses/Apache-2.0.txt). Read and retain the [third-party notices](NOTICE.md) when redistributing those materials.
+SONiVERSE STUDIO’s own code in this revision is available under [MIT + No Claude (MITNC-1.0)](LICENSE) (`LicenseRef-MITNC-1.0`). Section 2 excludes Anthropic and the parties defined there. Earlier MIT releases retain their original terms.
+
+The University of York dataset and libear-derived coordinate math retain their applicable [Apache-2.0 terms](licenses/Apache-2.0.txt). Read and retain the [third-party notices](NOTICE.md) when redistributing those materials.

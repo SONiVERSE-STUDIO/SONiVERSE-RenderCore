@@ -39,6 +39,14 @@ SONiVERSE STUDIO developed this engine component to address **angular lag in mov
 
 This implementation traces the direct bearing only. It does not cast rays into a room mesh, model walls, occlusion or reflections, track the listener's head, or derive a personal HRTF.
 
+### Short events and wide scenes
+
+A hard jump gates the incoming signal at its authored frame. The outgoing filter finishes its own tail. This matters when an object visits the other side for less than the 128-frame filter hop. Explicit interpolation stays continuous. Numbered bed labels keep their authored bearing.
+
+`Renderer::new` runs on one thread. For dense scenes use `Renderer::new_parallel(&scene, &settings)?` and check `renderer.processing_lanes()`. The renderer prepares up to eight lanes when at least 64 non-LFE routes are present and the machine permits it. Each lane renders independent sources for the current hop. The producer mixes in source order. The audio callback should only consume prepared PCM. The parallel path adds no PCM lookahead.
+
+Run `cargo run --locked --release --example motion_bench -- --parallel --verify` to compare serial and parallel samples, including the tail, and measure the local 512-frame render budget. A CPU deadline measurement cannot establish device latency or perceptual accuracy.
+
 ## Integrate into your project
 
 1. **Add the dependency.** Clone this repository and pin the revision you validated. In your application's `Cargo.toml`, point the dependency at that checkout. The Cargo package is `soniverse-binaural`; its Rust import is `soniverse_binaural`. It is not published to crates.io.

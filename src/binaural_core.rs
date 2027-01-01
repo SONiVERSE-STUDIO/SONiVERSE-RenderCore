@@ -2041,8 +2041,10 @@ fn direct_ray_tracks_authored_arc_without_preempting_jump() {
             let old = r.routes[0].cur_dir;
             r.process_into(&[0.01; SUB_HOP], i as f64 * hop, &mut [0.; SUB_HOP * 2])
                 .unwrap();
-            let new = r.routes[0].cur_dir;
+            let new = r.routes[usize::from(i == 301)].cur_dir;
             if i == 301 {
+                // The old tail still faces rear as the new input turns left.
+                assert!(r.routes[0].cur_dir[0] < -0.98);
                 assert!((new[1] - 0.8660254).abs() < 1e-5);
             } else if i > 0 {
                 assert!(new[0] < -0.98);

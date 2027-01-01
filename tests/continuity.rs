@@ -277,3 +277,24 @@ fn long_score_reuses_the_same_event_slots() {
     let out = run(vec![route(spans)], &x, true, 511);
     assert!(peak_delta(&out, &expected) < 2e-6);
 }
+
+#[test]
+fn recycled_filter_keeps_the_first_sample_of_a_new_hop_interior_event() {
+    for (end, restart) in [(1, 4225), (160, 4384), (160, 4390), (160, 4479)] {
+        let track = route(vec![
+            point(0, end, 90., 0.),
+            point(end, restart, -90., 0.),
+            point(restart, N, 90., 0.),
+        ]);
+        let x = pulse(restart);
+        let expected = run(vec![route(vec![point(0, N, 90., 0.)])], &x, false, 512);
+        for n in [1, 127, 511] {
+            let out = run(vec![track.clone()], &x, true, n);
+            let delta = peak_delta(&out, &expected);
+            assert!(
+                delta < 1e-6,
+                "end={end} restart={restart} block={n} max={delta}"
+            );
+        }
+    }
+}

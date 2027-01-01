@@ -166,7 +166,10 @@ fn diffuse_restart_does_not_replay_frozen_history() {
     ];
     p[0].diffuse = 1.;
     p[2].diffuse = 1.;
-    let out = run(vec![route(p)], &pulse(480), true, 512);
+    // Feed the entire closing window, independent of the bank's onset offset.
+    let mut x = vec![0.; N];
+    x[..512].fill(0.1);
+    let out = run(vec![route(p)], &x, true, 512);
     let peak = out[4864 * 2..].iter().map(|x| x.abs()).fold(0., f32::max);
     assert!(peak < 1e-7, "late peak {peak}");
 }
@@ -234,4 +237,43 @@ fn lfe_is_coherent_and_has_one_calibrated_lowpass() {
         assert!((measured - db).abs() < 0.02, "{hz} Hz: {measured}");
     }
     assert!(response(1000.) < -82.);
+}
+
+#[test]
+fn explicit_interpolation_is_not_a_cut() {
+    let mut a = vec![point(0, 170, 45., -10.), point(170, 2400, -60., 20.)];
+    a[1].jump = false;
+    let mut b = a.clone();
+    b[1].jump = true;
+    b[1].interpolation = Some(b[1].duration);
+    let x: Vec<_> = (0..N).map(|i| (i as f32 * 0.16).cos() * 0.05).collect();
+    for rays in [false, true] {
+        assert_eq!(
+            run(vec![route(a.clone())], &x, rays, 256),
+            run(vec![route(b.clone())], &x, rays, 127)
+        );
+    }
+}
+
+#[test]
+fn long_score_reuses_the_same_event_slots() {
+    let spans: Vec<_> = (0..12)
+        .map(|i| {
+            point(
+                i * 650,
+                (i + 1) * 650,
+                if i % 2 == 0 { 80. } else { -80. },
+                0.,
+            )
+        })
+        .collect();
+    let x: Vec<_> = (0..N).map(|i| (i as f32 * 0.16).cos() * 0.05).collect();
+    let expected = run(
+        spans.iter().cloned().map(|p| route(vec![p])).collect(),
+        &x,
+        false,
+        512,
+    );
+    let out = run(vec![route(spans)], &x, true, 511);
+    assert!(peak_delta(&out, &expected) < 2e-6);
 }

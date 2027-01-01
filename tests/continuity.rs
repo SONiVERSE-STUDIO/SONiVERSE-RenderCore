@@ -1,0 +1,237 @@
+//! Independent references for source-time routing and filter state boundaries.
+use soniverse_binaural::{
+    Renderer, Settings,
+    adm::{AdmScene, Position, Route, polar},
+};
+
+const FS: f64 = 48_000.0;
+const N: usize = 8192;
+
+fn point(start: usize, end: usize, az: f64, el: f64) -> Position {
+    Position {
+        time: start as f64 / FS,
+        duration: (end - start) as f64 / FS,
+        gain: 1.,
+        xyz: polar(-az, el),
+        spherical: Some([az, el, 1.]),
+        jump: true,
+        ..Default::default()
+    }
+}
+
+fn route(positions: Vec<Position>) -> Route {
+    Route {
+        positions,
+        ..Default::default()
+    }
+}
+
+fn run(routes: Vec<Route>, input: &[f32], rays: bool, block: usize) -> Vec<f32> {
+    let scene = AdmScene {
+        routes,
+        sample_rate: 48000,
+        channels: 1,
+        frames: input.len() as u64,
+    };
+    let cfg = Settings {
+        d1_direct_rays: rays,
+    };
+    let mut renderer = Renderer::new(&scene, &cfg).unwrap();
+    let mut pcm = vec![0.; input.len() * 2];
+    for (i, chunk) in input.chunks(block).enumerate() {
+        let n = renderer
+            .process_into(chunk, (i * block) as f64 / FS, &mut pcm[i * block * 2..])
+            .unwrap();
+        assert_eq!(n, chunk.len() * 2);
+    }
+    pcm.extend(renderer.tail().unwrap());
+    assert!(renderer.tail().unwrap().is_empty());
+    assert!(pcm.iter().all(|x| x.is_finite()));
+    pcm
+}
+
+fn pulse(frame: usize) -> Vec<f32> {
+    let mut samples = vec![0.; N];
+    samples[frame] = 0.5;
+    samples
+}
+
+fn peak_delta(a: &[f32], b: &[f32]) -> f32 {
+    assert_eq!(a.len(), b.len());
+    a.iter()
+        .zip(b)
+        .map(|(x, y)| (x - y).abs())
+        .fold(0., f32::max)
+}
+
+fn ears(x: &[f32]) -> [usize; 2] {
+    std::array::from_fn(|c| {
+        x.chunks_exact(2)
+            .enumerate()
+            .max_by(|(_, a), (_, b)| a[c].abs().total_cmp(&b[c].abs()))
+            .unwrap()
+            .0
+    })
+}
+
+#[test]
+fn an_object_visiting_the_other_ear_for_24_frames_is_not_skipped() {
+    let events = route(vec![
+        point(0, 160, 90., 0.),
+        point(160, 184, -90., 0.),
+        point(184, N, 90., 0.),
+    ]);
+    for at in [168, 159, 160, 183, 184] {
+        let az = if (160..184).contains(&at) { -90. } else { 90. };
+        let x = pulse(at);
+        let expected = run(vec![route(vec![point(0, N, az, 0.)])], &x, false, 512);
+        for rays in [false, true] {
+            for block in [1, 127, 128, 511, 1024] {
+                let out = run(vec![events.clone()], &x, rays, block);
+                let delta = peak_delta(&out, &expected);
+                assert!(
+                    delta < 1e-6,
+                    "frame {at} rays={rays} block={block} max={delta} peaks={:?} expect={:?}",
+                    ears(&out),
+                    ears(&expected)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn jump_does_not_relocate_the_previous_impulse() {
+    let x = pulse(127);
+    let moving = route(vec![point(0, 128, 90., 0.), point(128, N, -90., 0.)]);
+    let out = run(vec![moving], &x, true, 256);
+    let old = run(vec![route(vec![point(0, N, 90., 0.)])], &x, true, 512);
+    let delta = peak_delta(&out, &old);
+    assert!(
+        delta < 1e-6,
+        "max={delta} peaks={:?} expect={:?}",
+        ears(&out),
+        ears(&old)
+    );
+}
+
+#[test]
+fn discontinuous_automation_matches_independent_gated_sources() {
+    let x: Vec<_> = (0..N)
+        .map(|i| ((i * 197 % 257) as f32 - 128.) / 1024.)
+        .collect();
+    let mut source = vec![];
+    for (i, phase) in [0, 1, 63, 127, 128, 129, 259, 303, 1960, 2400, 6113, N - 1]
+        .into_iter()
+        .enumerate()
+    {
+        source.push(point(
+            phase,
+            N,
+            if i % 2 == 0 { 45. } else { -140. },
+            (i % 3) as f64 * 15.,
+        ));
+    }
+    let expected = run(
+        source
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let mut p = p.clone();
+                if let Some(q) = source.get(i + 1) {
+                    p.duration = q.time - p.time;
+                }
+                route(vec![p])
+            })
+            .collect(),
+        &x,
+        false,
+        512,
+    );
+    for rays in [false, true] {
+        for block in [127, 256, 512, 1024] {
+            let out = run(vec![route(source.clone())], &x, rays, block);
+            let delta = peak_delta(&out, &expected);
+            assert!(delta < 2e-6, "max={delta}, rays={rays}, block={block}");
+        }
+    }
+}
+
+#[test]
+fn diffuse_restart_does_not_replay_frozen_history() {
+    let mut p = vec![
+        point(0, 512, 0., 0.),
+        point(512, 4864, 0., 0.),
+        point(4864, N, 0., 0.),
+    ];
+    p[0].diffuse = 1.;
+    p[2].diffuse = 1.;
+    let out = run(vec![route(p)], &pulse(480), true, 512);
+    let peak = out[4864 * 2..].iter().map(|x| x.abs()).fold(0., f32::max);
+    assert!(peak < 1e-7, "late peak {peak}");
+}
+
+#[test]
+fn numbered_bed_channels_are_not_reinterpreted_by_layout() {
+    let x = pulse(32);
+    for (label, az, el) in [
+        ("M+090", 90., 0.),
+        ("M-090", -90., 0.),
+        ("M+110", 110., 0.),
+        ("M-110", -110., 0.),
+        ("U+045", 45., 45.),
+        ("U-045", -45., 45.),
+        ("U+135", 135., 45.),
+        ("U-135", -135., 45.),
+    ] {
+        let mut source = point(0, N, 0., 0.);
+        source.spherical = None;
+        let bed = Route {
+            bed: true,
+            label: label.to_string(),
+            ..route(vec![source])
+        };
+        let reference = run(vec![route(vec![point(0, N, az, el)])], &x, false, 512);
+        for rear in [false, true] {
+            let mut routes = vec![bed.clone()];
+            if rear {
+                let mut silent = point(0, N, 150., 0.);
+                silent.gain = 0.;
+                routes.push(Route {
+                    bed: true,
+                    label: "Lrs".into(),
+                    ..route(vec![silent])
+                });
+            }
+            let out = run(routes, &x, true, 511);
+            let delta = peak_delta(&out, &reference);
+            assert!(delta < 1e-5, "{label} rear={rear} max={delta}");
+        }
+    }
+}
+
+#[test]
+fn lfe_is_coherent_and_has_one_calibrated_lowpass() {
+    let src = Route {
+        bed: true,
+        lfe: true,
+        label: "LFE".into(),
+        ..route(vec![point(0, N, 0., 0.)])
+    };
+    let out = run(vec![src], &pulse(0), true, 127);
+    assert!(out.chunks_exact(2).all(|lr| lr[0] == lr[1]));
+    let response = |hz: f64| {
+        let (mut re, mut im) = (0., 0.);
+        for (i, lr) in out.chunks_exact(2).enumerate() {
+            let (s, c) = (std::f64::consts::TAU * hz * i as f64 / FS).sin_cos();
+            re += lr[0] as f64 * c * 2.;
+            im += lr[0] as f64 * s * 2.;
+        }
+        20. * re.hypot(im).log10()
+    };
+    for (hz, db) in [(0., 7.3), (50., 6.553), (120., 1.418)] {
+        let measured = response(hz);
+        assert!((measured - db).abs() < 0.02, "{hz} Hz: {measured}");
+    }
+    assert!(response(1000.) < -82.);
+}

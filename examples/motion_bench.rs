@@ -123,9 +123,10 @@ fn run(scene: &AdmScene, input: &[f32], rays: bool) -> u64 {
         println!("verified {} samples including tail", pcm.len());
     }
     println!(
-        "routes={} r3={rays} parallel={parallel} delay_frames={} pcm_frames={FRAMES} tail_frames={} \
+        "routes={} r3={rays} parallel={parallel} lanes={} delay_frames={} pcm_frames={FRAMES} tail_frames={} \
          fnv64_pcm={body:016x} fnv64_tail={drain:016x} fnv64_full={full:016x}",
         scene.channels,
+        renderer.processing_lanes(),
         renderer.delay(),
         tail.len() / 2
     );

@@ -81,18 +81,31 @@ impl Worker {
         })
     }
 
-    pub(super) fn submit(&self, pcm: &[f32], time: f64) {
-        let mut job = self.slot.job.lock().unwrap();
+    pub(super) fn submit(&self, pcm: &[f32], time: f64) -> anyhow::Result<()> {
+        let mut job = self
+            .slot
+            .job
+            .lock()
+            .map_err(|_| anyhow::anyhow!("D1 worker stopped"))?;
         job.core.in_fifo.copy_from_slice(pcm);
         job.time = time;
         job.pending = true;
         self.slot.signal.notify_one();
+        Ok(())
     }
 
-    pub(super) fn mix(&self, left: &mut [f32], right: &mut [f32]) {
-        let mut job = self.slot.job.lock().unwrap();
+    pub(super) fn mix(&self, left: &mut [f32], right: &mut [f32]) -> anyhow::Result<()> {
+        let mut job = self
+            .slot
+            .job
+            .lock()
+            .map_err(|_| anyhow::anyhow!("D1 worker stopped"))?;
         while job.pending {
-            job = self.slot.signal.wait(job).unwrap();
+            job = self
+                .slot
+                .signal
+                .wait(job)
+                .map_err(|_| anyhow::anyhow!("D1 worker stopped"))?;
         }
         // Accumulate individual source contributions in the original order.
         for [l, r] in &job.outputs {
@@ -101,6 +114,7 @@ impl Worker {
                 right[i] += r[i];
             }
         }
+        Ok(())
     }
 }
 

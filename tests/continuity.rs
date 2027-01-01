@@ -164,14 +164,16 @@ fn diffuse_restart_does_not_replay_frozen_history() {
         point(512, 4864, 0., 0.),
         point(4864, N, 0., 0.),
     ];
-    p[0].diffuse = 1.;
-    p[2].diffuse = 1.;
-    // Feed the entire closing window, independent of the bank's onset offset.
-    let mut x = vec![0.; N];
-    x[..512].fill(0.1);
-    let out = run(vec![route(p)], &x, true, 512);
-    let peak = out[4864 * 2..].iter().map(|x| x.abs()).fold(0., f32::max);
-    assert!(peak < 1e-7, "late peak {peak}");
+    for wet in [1., 1e-6] {
+        p[0].diffuse = wet;
+        p[2].diffuse = 1.;
+        // Feed the entire closing window, independent of the bank's onset offset.
+        let mut x = vec![0.; N];
+        x[..512].fill(0.1);
+        let out = run(vec![route(p.clone())], &x, true, 512);
+        let peak = out[4864 * 2..].iter().map(|x| x.abs()).fold(0., f32::max);
+        assert!(peak < 1e-7, "late peak {peak}");
+    }
 }
 
 #[test]
@@ -297,4 +299,20 @@ fn recycled_filter_keeps_the_first_sample_of_a_new_hop_interior_event() {
             );
         }
     }
+}
+
+#[test]
+fn hard_cut_during_a_ramp_to_the_same_endpoint_is_still_a_cut() {
+    let start = point(0, 128, 45., 0.);
+    let mut ramp = point(128, 2176, -90., 0.);
+    ramp.jump = false;
+    let x = pulse(257);
+    let reference = run(vec![route(vec![point(0, N, -90., 0.)])], &x, false, 128);
+    let actual = run(
+        vec![route(vec![start, ramp, point(256, N, -90., 0.)])],
+        &x,
+        true,
+        127,
+    );
+    assert!(peak_delta(&reference, &actual) < 1e-6);
 }

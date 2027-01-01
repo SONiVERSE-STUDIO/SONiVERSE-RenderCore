@@ -1169,6 +1169,7 @@ struct RouteEval {
 
 struct RouteState {
     windows: Vec<(f64, f64)>,
+    drain_seconds: f64,
     window_index: usize,
     route: Route,
     fixed_bed_dir: Option<[f32; 3]>,
@@ -1205,34 +1206,47 @@ impl RouteState {
     // A hard direction cut belongs to the input sample. Give overlapping
     // filter tails independent histories and recycle a lane after its drain.
     // Long scores allocate by local overlap, not by the total jump count.
-    fn append(routes: &mut Vec<Self>, source: &Route, rears: bool, seed: usize, d1: bool) {
+    fn append(routes: &mut Vec<Self>, source: &Route, rears: bool, seed: usize, d1: bool, dry_frames: usize) {
         let points = &source.positions;
         let cut = |i: usize| {
             let a = &points[i - 1];
             let b = &points[i];
+            let span = if a.jump { a.interpolation.unwrap_or(0.) } else { a.duration };
             b.jump && b.interpolation.unwrap_or(0.) <= 0.
-                && (a.xyz != b.xyz || a.spherical != b.spherical)
+                && (a.xyz != b.xyz || a.spherical != b.spherical || a.zone_mask != b.zone_mask
+                    || (i > 1 && b.time < a.time + span && points[i - 2].xyz != a.xyz))
         };
         if !d1 || source.bed || source.lfe || !(1..points.len()).any(cut) {
             routes.push(Self::new(source.clone(), rears, seed));
             return;
         }
         let mut template = source.clone();
-        template.positions.clear();
-        template.positions.shrink_to_fit();
-        let first = routes.len();
+        template.positions = Vec::new();
+        let mut available = std::collections::VecDeque::<usize>::new();
+        let drain = if points.iter().any(|p| p.diffuse > 0.) {
+            MAX_DRAIN_FRAMES
+        } else {
+            // Conservative bound for the integer delay and the entire FFT window.
+            dry_frames + FFT_N
+        } as f64 / TARGET_SR;
         let mut from = 0;
         for to in (1..points.len()).filter(|&i| cut(i)).chain([points.len()]) {
             let start = points[from].time;
             let end = points.get(to).map_or(f64::INFINITY, |p| p.time);
             if end > start {
-                let index = routes[first..].iter().position(|lane| {
-                    lane.windows.last().unwrap().1 + Self::DRAIN <= start
-                }).map(|i| first + i).unwrap_or_else(|| {
-                    routes.push(Self::new(template.clone(), rears, seed));
-                    routes.len() - 1
-                });
+                // Intervals finish in score order. Keep a whole hop of
+                // separation so a reused lane can start mid-block.
+                let index = match available.front().copied() {
+                    Some(old) if routes[old].windows.last().unwrap().1 + drain
+                        + SUB_HOP as f64 / TARGET_SR <= start => available.pop_front().unwrap(),
+                    _ => {
+                        routes.push(Self::new(template.clone(), rears, seed));
+                        routes.len() - 1
+                    }
+                };
+                available.push_back(index);
                 let lane = &mut routes[index];
+                lane.drain_seconds = drain;
                 lane.route.positions.extend_from_slice(&points[from..to]);
                 lane.windows.push((start, end));
             }
@@ -1240,27 +1254,24 @@ impl RouteState {
         }
     }
 
-    const DRAIN: f64 = (MAX_DRAIN_FRAMES + SUB_HOP) as f64 / TARGET_SR;
-
     fn window(&mut self, t: f64) -> Option<(f64, f64, f64)> {
         if self.windows.is_empty() {
             let at = self.route.positions.first().map_or(t, |p| t.max(p.time));
             return Some((at, f64::NEG_INFINITY, f64::INFINITY));
         }
-        while let Some(&(start, end)) = self.windows.get(self.window_index) {
-            if t < end + Self::DRAIN {
-                if t + (SUB_HOP - 1) as f64 / TARGET_SR + 1e-9 < start {
-                    return None;
-                }
-                // Freeze the outgoing direction while the old input drains.
-                return Some((t.max(start).min(end - 2e-9), start, end));
-            }
-            self.window_index += 1;
+        let remaining = self.windows.get(self.window_index..)?;
+        if t >= remaining.first()?.1 + self.drain_seconds {
+            self.window_index += remaining.partition_point(|&(_, end)| t >= end + self.drain_seconds);
             self.initialized = false;
             self.hist.fill(0.);
             self.diffuse_ap.clear();
+            self.cursor = usize::MAX;
         }
-        None
+        let &(start, end) = self.windows.get(self.window_index)?;
+        if t + (SUB_HOP - 1) as f64 / TARGET_SR + 1e-9 < start {
+            return None;
+        }
+        Some((t.max(start).min(end - 2e-9), start, end))
     }
 
     fn new(route: Route, has_rears: bool, seed: usize) -> Self {
@@ -1271,6 +1282,7 @@ impl RouteState {
         };
         Self {
             windows: Vec::new(),
+            drain_seconds: 0.,
             window_index: 0,
             route,
             fixed_bed_dir,
@@ -1316,6 +1328,7 @@ impl RouteState {
             .positions
             .get(i + 1)
             .map_or(p.time + span, |n| n.time.min(p.time + span));
+        let end = self.windows.get(self.window_index).map_or(end, |w| end.min(w.1));
         let remaining = end - at;
         if i == 0 || remaining <= 1e-8 || p.zone_mask | self.route.zone_mask != 0 {
             return dir;
@@ -1570,7 +1583,7 @@ impl Renderer {
         let mut routes = Vec::with_capacity(scene.routes.len());
         for (i, r) in scene.routes.iter().enumerate() {
             if r.channel < scene.channels {
-                RouteState::append(&mut routes, r, has_rears, i, true);
+                RouteState::append(&mut routes, r, has_rears, i, true, hrtf.min_drain);
             }
         }
         let make = |routes, aligned_lfe| Self {
@@ -1606,6 +1619,11 @@ impl Renderer {
             parallel::configure(&mut renderer, || make(Vec::new(), None));
         }
         Ok(renderer)
+    }
+
+    /// DSP lanes including the caller. One means the serial path is active.
+    pub fn processing_lanes(&self) -> usize {
+        self.workers.len() + 1
     }
 
     pub fn input_channels(&self) -> usize {
@@ -1660,26 +1678,29 @@ impl Renderer {
             produced += take;
 
             if self.in_fill == SUB_HOP {
-                self.run_full_subblock();
+                if let Err(e) = self.run_full_subblock() {
+                    self.drained = true;
+                    return Err(e);
+                }
             }
         }
         Ok(produced * 2)
     }
 
-    fn run_full_subblock(&mut self) {
+    fn run_full_subblock(&mut self) -> Result<()> {
         let sub_sec = self.origin_sec.unwrap_or(0.0)
             + (self.subblocks_run as f64 * SUB_HOP as f64) / TARGET_SR;
         self.sub_l.fill(0.0);
         self.sub_r.fill(0.0);
 
         for worker in &self.workers {
-            worker.submit(&self.in_fifo, sub_sec);
+            worker.submit(&self.in_fifo, sub_sec)?;
         }
         for route_idx in 0..self.routes.len() {
             self.render_route_subblock(route_idx, sub_sec);
         }
         for worker in &self.workers {
-            worker.mix(&mut self.sub_l, &mut self.sub_r);
+            worker.mix(&mut self.sub_l, &mut self.sub_r)?;
         }
         if let Some(lfe) = &mut self.aligned_lfe {
             let offset = self.subblocks_run as usize * SUB_HOP % MIX_PAD;
@@ -1698,6 +1719,7 @@ impl Renderer {
         self.in_fill = 0;
         self.out_read = 0;
         self.subblocks_run += 1;
+        Ok(())
     }
 
     pub fn tail(&mut self) -> Result<Vec<f32>> {
@@ -1904,7 +1926,8 @@ impl Renderer {
             rs.initialized = true;
         }
 
-        let stationary = !need_new_filter && (rs.cur_diffuse - eval.diffuse).abs() < 1e-5;
+        let stationary = !need_new_filter
+            && (rs.cur_diffuse == 0.) == (eval.diffuse == 0.) && (rs.cur_diffuse - eval.diffuse).abs() < 1e-5;
 
         let newest_wp = rs.write_pos;
         let valid_start = FFT_N - chunk_n;

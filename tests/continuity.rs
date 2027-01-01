@@ -316,3 +316,141 @@ fn hard_cut_during_a_ramp_to_the_same_endpoint_is_still_a_cut() {
     );
     assert!(peak_delta(&reference, &actual) < 1e-6);
 }
+
+#[test]
+fn source_time_short_turn_uses_the_authored_front_instead_of_two_sides() {
+    let mut points = vec![
+        point(0, 128, 90., 0.),
+        point(128, 144, -90., 0.),
+        point(144, N, -90., 0.),
+    ];
+    for p in &mut points[1..] {
+        p.jump = false;
+    }
+    let x = pulse(136);
+    let expected = run(vec![route(vec![point(0, N, 0., 0.)])], &x, false, 128);
+    let actual = run(vec![route(points)], &x, true, 511);
+    let err = peak_delta(&actual, &expected);
+    assert!(err < 2e-6, "center error {err}");
+}
+
+#[test]
+fn source_time_distance_only_preserves_the_stationary_response() {
+    for cart in [false, true] {
+        let mut start = point(0, 128, 90., 0.);
+        let mut end = point(128, N, 90., 0.);
+        end.jump = false;
+        end.xyz = end.xyz.map(|x| x * 0.5);
+        end.spherical = Some([90., 0., 0.5]);
+        if cart {
+            start.spherical = None;
+            end.spherical = None;
+        }
+        let points = vec![start, end];
+        let x = pulse(130);
+        let expected = run(vec![route(points.clone())], &x, false, 128);
+        let actual = run(vec![route(points)], &x, true, 127);
+        assert!(
+            actual == expected,
+            "radial path changed samples, cart={cart}"
+        );
+    }
+}
+
+#[test]
+fn source_time_interpolation_stops_at_the_authored_last_sample() {
+    let mut a = vec![point(0, 128, 0., 0.), point(128, 192, 0.75, 0.)];
+    a[1].jump = false;
+    let mut b = a.clone();
+    b[1].jump = true;
+    b[1].interpolation = Some(b[1].duration);
+    let x = pulse(191);
+    let ordinary = run(vec![route(a)], &x, true, 512);
+    let explicit = run(vec![route(b)], &x, true, 256);
+    assert!(
+        ordinary == explicit,
+        "final step error {}",
+        peak_delta(&ordinary, &explicit)
+    );
+}
+
+#[test]
+fn source_time_steady_tone_and_noise_follow_fixed_source_superposition() {
+    // Continuous broadband + 937.5 Hz, every emission gets a separately rendered impulse.
+    let start = 197;
+    let count = 192;
+    let mut points = vec![
+        point(0, start, -42., 6.),
+        point(start, start + 1792, -30., 18.),
+    ];
+    points[1].jump = false;
+    points[0].gain = 0.45;
+    points[1].gain = 0.9;
+    let mut input = vec![0.; N];
+    let mut reference = vec![0.; N * 2];
+    let mut seed = 134u32;
+    for f in 0..count {
+        let n = start + f;
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        let x = 0.01
+            * ((n as f32 * std::f32::consts::TAU * 937.5 / 48000.).cos()
+                + (seed as i32) as f32 / 2147483648.);
+        input[n] = x;
+        let w = f as f64 / 1792.;
+        let pose = point(0, 1024, -42. + 12. * w, 6. + 12. * w);
+        let mut impulse = vec![0.; 1024];
+        impulse[0] = x * (0.45 + 0.45 * w) as f32;
+        let y = run(vec![route(vec![pose])], &impulse, false, 128);
+        for (sum, sample) in reference[2 * n..].iter_mut().zip(y) {
+            *sum += sample;
+        }
+    }
+    let actual = run(vec![route(points)], &input, true, 127);
+    assert!(actual.len() > reference.len() && actual[reference.len()..].iter().all(|v| *v == 0.));
+    let err = actual
+        .iter()
+        .zip(&reference)
+        .map(|(a, b)| (a - b).powi(2))
+        .sum::<f32>();
+    let signal = reference.iter().map(|a| a * a).sum::<f32>();
+    let residual = 10. * (err / signal).log10();
+    println!("tone/noise relative error {residual:.3} dB");
+    assert!(residual < -25.);
+}
+
+#[test]
+fn fractional_event_never_reaches_a_sample_before_its_time() {
+    let mut p = vec![
+        point(0, 64, 0., 0.),
+        point(64, 65, 90., 0.),
+        point(65, N, 90., 0.),
+    ];
+    p[0].duration = 64.5 / FS;
+    p[1].time = 64.5 / FS;
+    p[2].time = 65.5 / FS;
+    p[2].duration -= 0.5 / FS;
+    p[1].jump = false;
+    p[2].jump = false;
+    for (frame, az) in [(64, 0.), (65, 45.), (66, 90.)] {
+        let x = pulse(frame);
+        let y = run(vec![route(p.clone())], &x, true, 128);
+        let r = run(vec![route(vec![point(0, N, az, 0.)])], &x, false, 512);
+        let d = peak_delta(&y, &r);
+        assert!(d < 2e-6, "fractional frame {frame} error {d}");
+    }
+}
+
+#[test]
+fn cartesian_turn_close_to_listener_uses_instantaneous_bearing() {
+    let mut p = vec![point(0, 128, 0., 0.), point(128, 256, -90., 0.)];
+    p[0].spherical = None;
+    p[1].spherical = None;
+    p[1].xyz = [0.0001, 0., 0.];
+    p[1].jump = false;
+    let x = pulse(255);
+    let az = -(127.0_f64 * 0.0001).atan().to_degrees();
+    let y = run(vec![route(p)], &x, true, 127);
+    let r = run(vec![route(vec![point(0, N, az, 0.)])], &x, false, 512);
+    let d = peak_delta(&y, &r);
+    assert!(d < 2e-6, "near-center error {d}");
+}

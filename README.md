@@ -20,7 +20,7 @@
 | Spatial scene | Zero-based source routing, fixed or moving object positions, linear gains, bed routing and LFE. Source positions may be Cartesian or spherical. |
 | Coordinates | Cartesian order: right, front, up. Authored spherical angles: azimuth positive left, elevation positive up. The `polar()` helper takes a right-positive azimuth, so negate the authored azimuth when calling it. |
 | Measured HRTF | Embedded University of York SADIE II measurements using a Neumann KU 100 dummy head: 794 directions, 256 HRIR taps per ear and direction, per-ear delay metadata and a single bank-wide gain. [Data provenance and licensing](NOTICE.md). |
-| Rendering | Direction-dependent binaural convolution and moving-source direction compensation for supported trajectories. 512-point overlap-save FFT with an internal 128-frame hop (about 2.67 ms at 48 kHz). The hop is **not** end-to-end device latency. |
+| Rendering | D1 uses 512-point frequency-domain preparation and a 128-frame internal hop (2.67 ms at 48 kHz). Continuous point trajectories use time-domain accumulation. Other routes retain overlap-save processing. Device latency is separate. |
 | Low frequencies | Separate delay-aligned LFE path with a 120 Hz low-pass filter. |
 | Runtime | Rust 1.98 or newer, Cargo, and a native linker. Initial build and tests were verified on Windows x64; qualify other targets in your own CI. |
 
@@ -28,16 +28,17 @@ This repository distributes the standalone rendering core, not the entire SuperE
 
 ## Moving-source direction compensation
 
-SONiVERSE STUDIO developed this engine component to address **angular lag in moving headphone sources**. A block-based binaural renderer cannot update its directional filters at every sample. If it always aims the filter at the start of a block or direction update, that filter can lag behind the authored motion as it is held and blended into the stream. RenderCore chooses a better direction from the trajectory already supplied by the project. It does not move the authored object or predict what a live source will do next.
+Enable `Settings { d1_direct_rays: true }` for authored motion. The default remains off. For an impulse from a moving object, the direction at emission determines **both** ear responses through their final taps. An object turning while that impulse is still travelling through the filter cannot turn the old impulse with it.
 
-1. **Resolve the direct bearing.** For each eligible moving object, evaluate its time-stamped route and express the direction from the listener to the source as a unit vector. The bearing drives the left and right ear filters. This stage is directional, not a distance or time-of-flight simulation.
-2. **Aim within the filter update window.** At 48 kHz, each internal hop is 128 frames (about 2.67 ms). When a filter refresh is needed, sample the authored bearing up to one hop ahead to estimate local angular motion. Use that estimate to aim nearer the middle of the effective filter hold and transition. The lookahead is capped at eight hops (about 21.33 ms) and cannot extend beyond the current authored segment. Only metadata is sampled ahead; no extra PCM buffering is introduced by tracing.
-3. **Back off around discontinuities.** If motion is too small or too abrupt for a reliable estimate, there is no safe remaining segment, or the lookahead direction would swing across the listener, use the current bearing instead. The guard is designed to avoid anticipating authored jumps. Fixed beds and LFE are not traced.
-4. **Update the ear filters smoothly.** Interpolate the measured responses around the chosen direction, with per-ear delay handled separately from the aligned filters. Transition between filter states and convolve the audio into left and right outputs. This uses the same measured HRTF bank throughout; tracing changes the direction queried from it, not the measurements.
+1. Evaluate spherical short arcs or Cartesian bearings on the input timeline. Split at authored events, including the two sample boundaries around a fractional event.
+2. Evaluate D1 at the ends of each interval. Refine turns by angular change and ordinary intervals by relative change in the **combined** left and right responses. Both ears use the same interpolation weights, with their own calibrated delay and spectrum.
+3. Accumulate the complete response of each input sample into a preallocated buffer. No future PCM is read. Drain the tail once. The common processing delay stays at 192 frames for these D1-only scenes and 512 with aligned LFE.
 
-> **What we measured.** In one authored-arc fixture, midpoint control-direction RMS error fell from **0.361° to 0.154°** with motion compensation enabled (about **57% lower**). This is an angular control measurement for that fixture, not a measured change in human localization, a cross-device latency figure, or a Dolby comparison. Use the headphone demo to judge motion by ear.
+Source-time processing is for continuous, directional point objects. Static and radial controls, beds, LFE, spread, exclusion zones, hard cuts, discontinuous or unusually dense automation and ambiguous crossings retain their existing paths. This is direct-path rendering. It models no walls, head tracker or personalized HRTF.
 
-This implementation traces the direct bearing only. It does not cast rays into a room mesh, model walls, occlusion or reflections, track the listener's head, or derive a personal HRTF.
+**Signal check.** A static D1 render at each emission bearing supplies the reference. Against the [previous R3 revision](https://github.com/SONiVERSE-STUDIO/SONiVERSE-RenderCore/tree/5c06f34069c9a6f83d32e5c48dbc4258b0fe5fa23cda804e78b99da59c216f83), relative stereo error across 91 positions fell from −13.53 to −45.48 dB. Weighted interaural phase error fell from 0.226 to 0.0023 rad RMS. The 36 held-out positions improved from −12.24 to −44.53 dB. The additional 15-point set improved from −15.66 to −43.14 dB. These synthetic cases are now public for reproduction. Future tuning needs fresh holdouts. This measures agreement with the renderer’s own stationary responses. Human front/back and elevation judgments still require listening.
+
+**Cost.** On the test PC, 118 moving routes at 48 kHz took 5.71 ms at P99 against 10.67 ms per 512 frames, up from about 3.48 ms. No deadline misses occurred in those 512 measured calls. Benchmark on your own hardware, especially for synchronized fast turns.
 
 ### Short events and wide scenes
 
@@ -105,10 +106,14 @@ For non-Rust hosts, keep the Rust engine in a native wrapper and expose a small 
 
 ## Test and listen
 
-> [Download the RenderCore headphone demo](samples/orbit-d1-r3.wav) · 48 kHz / 16-bit stereo WAV. Over eight seconds, the same synthetic sound circles the listener. Try stereo headphones at low volume with any additional spatial processing turned off. Localization varies by listener and headphone fit.
+> Compare [D1](samples/orbit-d1.wav) and [D1 with R3](samples/orbit-d1-r3.wav) on ordinary stereo headphones at low volume. Both use the same eight-second synthetic chirps and noise, starting on the left and passing in front, to the right, then behind. Each clip uses one linked stereo gain to match RMS. Disable other spatial processing. Try both orders and listen for a continuous path across the center and behind you. Use a fresh directory for the demo command.
 
 ```sh
 cargo test --locked --release
+cargo run --locked --release --example source_time_probe
+cargo run --locked --release --example source_time_probe -- --holdout
+cargo run --locked --release --example source_time_probe -- --blind
+cargo run --locked --release -- demo new-listening-dir
 cargo run --locked --release -- render mono.f32 stereo.f32 60 20
 ```
 

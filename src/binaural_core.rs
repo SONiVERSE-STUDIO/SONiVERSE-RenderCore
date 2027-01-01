@@ -1,4 +1,6 @@
 //! Calibrated D1 rendering with optional R3 direct-path trajectories.
+#[path = "source_time.rs"]
+mod source_time;
 #[path = "parallel.rs"]
 mod parallel;
 
@@ -882,6 +884,7 @@ fn finalize_delays(
     residual: [f32; 2],
     dir: [f32; 3],
     direct_delay: usize,
+    impulse: Option<&mut [[f32; BANK_TAPS]; 2]>,
 ) -> (f32, f32) {
     // Place the FIR window at the measured waveform origin, independently of the
     // smoother phase reference. The integer and fractional shifts sum to tau.
@@ -953,6 +956,11 @@ fn finalize_delays(
     }
     fft_in_place(&mut re, &mut im, true);
     // Keep the dry filter within the bank support after frequency-domain shaping.
+    if let Some(taps) = impulse {
+        taps[0].copy_from_slice(&re[..BANK_TAPS]);
+        taps[1].copy_from_slice(&im[..BANK_TAPS]);
+        return (il, ir);
+    }
     re[BANK_TAPS..].fill(0.0);
     im[BANK_TAPS..].fill(0.0);
     fft_in_place(&mut re, &mut im, false);
@@ -1168,6 +1176,7 @@ struct RouteEval {
 }
 
 struct RouteState {
+    motion: Option<Box<source_time::Motion>>,
     windows: Vec<(f64, f64)>,
     drain_seconds: f64,
     window_index: usize,
@@ -1281,6 +1290,7 @@ impl RouteState {
             None
         };
         Self {
+            motion: None,
             windows: Vec::new(),
             drain_seconds: 0.,
             window_index: 0,
@@ -1583,7 +1593,13 @@ impl Renderer {
         let mut routes = Vec::with_capacity(scene.routes.len());
         for (i, r) in scene.routes.iter().enumerate() {
             if r.channel < scene.channels {
+                let begin = routes.len();
                 RouteState::append(&mut routes, r, has_rears, i, true, hrtf.min_drain);
+                if settings.d1_direct_rays
+                    && routes.len() == begin + 1 && routes[begin].windows.is_empty()
+                {
+                    routes[begin].motion = source_time::Motion::for_route(r);
+                }
             }
         }
         let make = |routes, aligned_lfe| Self {
@@ -1798,6 +1814,11 @@ impl Renderer {
             return;
         }
         // Check if direction/extent changed significantly -> recompute target HRIR only when needed!
+        if let Some(mut motion) = rs.motion.take() {
+            motion.render(rs, &self.hrtf, sub_sec, eval.dir, [&mut self.sub_l, &mut self.sub_r]);
+            rs.motion = Some(motion);
+            return;
+        }
         let trace = self.direct_rays && !rs.route.bed && rs.route.positions.len() > 1;
         let anchor = if trace { rs.ray_anchor } else { rs.cur_dir };
         let dir_dot = anchor[0] * eval.dir[0] + anchor[1] * eval.dir[1] + anchor[2] * eval.dir[2];
@@ -1907,7 +1928,7 @@ impl Renderer {
                     rs.tgt_r_im[b] *= sg;
                 }
             }
-            finalize_delays(rs, tl, tr, residual, eval.dir, direct_delay)
+            finalize_delays(rs, tl, tr, residual, eval.dir, direct_delay, None)
         } else {
             (rs.cur_tau_l, rs.cur_tau_r)
         };

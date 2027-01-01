@@ -394,8 +394,12 @@ fn bed_label_direction(label: &str, has_rears: bool) -> Option<[f32; 3]> {
         "l" | "fl" | "m+030" => (30.0, 0.0),
         "r" | "fr" | "m-030" => (-30.0, 0.0),
         "c" | "fc" | "m+000" => (0.0, 0.0),
-        "ls" | "lss" | "sl" | "m+110" | "m+090" => (surround_az, 0.0),
-        "rs" | "rss" | "sr" | "m-110" | "m-090" => (-surround_az, 0.0),
+        "ls" | "lss" | "sl" => (surround_az, 0.0),
+        "m+090" => (90.0, 0.0),
+        "m+110" => (110.0, 0.0),
+        "rs" | "rss" | "sr" => (-surround_az, 0.0),
+        "m-090" => (-90.0, 0.0),
+        "m-110" => (-110.0, 0.0),
         "lrs" | "lb" | "bl" | "m+150" => (150.0, 0.0),
         "m+135" => (135.0, 0.0),
         "rrs" | "rb" | "br" | "m-150" => (-150.0, 0.0),
@@ -403,6 +407,8 @@ fn bed_label_direction(label: &str, has_rears: bool) -> Option<[f32; 3]> {
         "cb" | "bc" | "m+180" => (180.0, 0.0),
         "lw" | "m+060" => (60.0, 0.0),
         "rw" | "m-060" => (-60.0, 0.0),
+        "u+045" => (45.0, 45.0),
+        "u-045" => (-45.0, 45.0),
         "ltf" | "tfl" | "u+030" => (30.0, 45.0),
         "rtf" | "tfr" | "u-030" => (-30.0, 45.0),
         "ltm" | "tsl" | "u+090" => (90.0, 45.0),
@@ -453,6 +459,13 @@ struct DiffuseAllpass {
 }
 
 impl DiffuseAllpass {
+    fn clear(&mut self) {
+        self.buf_l.fill(0.);
+        self.buf_r.fill(0.);
+        self.pos_l = 0;
+        self.pos_r = 0;
+    }
+
     fn new(seed: usize) -> Self {
         let primes_l = [19usize, 29, 37, 43, 53, 61, 71, 79];
         let primes_r = [23usize, 31, 41, 47, 59, 67, 73, 83];
@@ -1152,6 +1165,8 @@ struct RouteEval {
 }
 
 struct RouteState {
+    windows: Vec<(f64, f64)>,
+    window_index: usize,
     route: Route,
     fixed_bed_dir: Option<[f32; 3]>,
     cursor: usize,
@@ -1184,6 +1199,67 @@ struct RouteState {
 }
 
 impl RouteState {
+    // A hard direction cut belongs to the input sample. Give overlapping
+    // filter tails independent histories and recycle a lane after its drain.
+    // Long scores allocate by local overlap, not by the total jump count.
+    fn append(routes: &mut Vec<Self>, source: &Route, rears: bool, seed: usize, d1: bool) {
+        let points = &source.positions;
+        let cut = |i: usize| {
+            let a = &points[i - 1];
+            let b = &points[i];
+            b.jump && b.interpolation.unwrap_or(0.) <= 0.
+                && (a.xyz != b.xyz || a.spherical != b.spherical)
+        };
+        if !d1 || source.bed || source.lfe || !(1..points.len()).any(cut) {
+            routes.push(Self::new(source.clone(), rears, seed));
+            return;
+        }
+        let mut template = source.clone();
+        template.positions.clear();
+        template.positions.shrink_to_fit();
+        let first = routes.len();
+        let mut from = 0;
+        for to in (1..points.len()).filter(|&i| cut(i)).chain([points.len()]) {
+            let start = points[from].time;
+            let end = points.get(to).map_or(f64::INFINITY, |p| p.time);
+            if end > start {
+                let index = routes[first..].iter().position(|lane| {
+                    lane.windows.last().unwrap().1 + Self::DRAIN <= start
+                }).map(|i| first + i).unwrap_or_else(|| {
+                    routes.push(Self::new(template.clone(), rears, seed));
+                    routes.len() - 1
+                });
+                let lane = &mut routes[index];
+                lane.route.positions.extend_from_slice(&points[from..to]);
+                lane.windows.push((start, end));
+            }
+            from = to;
+        }
+    }
+
+    const DRAIN: f64 = (MAX_DRAIN_FRAMES + SUB_HOP) as f64 / TARGET_SR;
+
+    fn window(&mut self, t: f64) -> Option<(f64, f64, f64)> {
+        if self.windows.is_empty() {
+            let at = self.route.positions.first().map_or(t, |p| t.max(p.time));
+            return Some((at, f64::NEG_INFINITY, f64::INFINITY));
+        }
+        while let Some(&(start, end)) = self.windows.get(self.window_index) {
+            if t < end + Self::DRAIN {
+                if t + (SUB_HOP - 1) as f64 / TARGET_SR + 1e-9 < start {
+                    return None;
+                }
+                // Freeze the outgoing direction while the old input drains.
+                return Some((t.max(start).min(end - 2e-9), start, end));
+            }
+            self.window_index += 1;
+            self.initialized = false;
+            self.hist.fill(0.);
+            self.diffuse_ap.clear();
+        }
+        None
+    }
+
     fn new(route: Route, has_rears: bool, seed: usize) -> Self {
         let fixed_bed_dir = if route.bed && !route.lfe {
             bed_label_direction(&route.label, has_rears)
@@ -1191,6 +1267,8 @@ impl RouteState {
             None
         };
         Self {
+            windows: Vec::new(),
+            window_index: 0,
             route,
             fixed_bed_dir,
             cursor: 0,
@@ -1459,6 +1537,7 @@ impl Renderer {
                 && matches!(
                     r.label.trim().to_ascii_lowercase().as_str(),
                     "lrs" | "rrs" | "lb" | "rb" | "bl" | "br"
+                        | "m+135" | "m-135" | "m+150" | "m-150"
                 )
         });
         let aligned_lfe = scene
@@ -1476,7 +1555,7 @@ impl Renderer {
         let mut routes = Vec::with_capacity(scene.routes.len());
         for (i, r) in scene.routes.iter().enumerate() {
             if r.channel < scene.channels {
-                routes.push(RouteState::new(r.clone(), has_rears, i));
+                RouteState::append(&mut routes, r, has_rears, i, true);
             }
         }
         Ok(Self {
@@ -1643,18 +1722,16 @@ impl Renderer {
         let is_lfe = rs.route.lfe;
 
         // Gate input before filtering.
-        let at = rs
-            .route
-            .positions
-            .first()
-            .map_or(sub_sec, |p| sub_sec.max(p.time));
+        let Some((at, start, end)) = rs.window(sub_sec) else { return };
         let mut eval = rs.eval_at(at);
         let mut gain_cursor = rs.cursor;
         let start_wp = rs.write_pos;
         for f in 0..chunk_n {
             // Gate the source before filtering, never the delayed output or filter tail.
             let t = sub_sec + f as f64 / TARGET_SR;
-            let gain = rs.route.gain_at_cursor(t, &mut gain_cursor);
+            let gain = if t + 1e-9 >= start && t + 1e-9 < end {
+                rs.route.gain_at_cursor(t, &mut gain_cursor)
+            } else { 0. };
             let x = self.in_fifo[f * in_ch + ch] * gain as f32;
             rs.write_pos = (rs.write_pos + 1) & (HIST_LEN - 1);
             rs.hist[rs.write_pos] = x;
@@ -1916,6 +1993,9 @@ impl Renderer {
                 rs.cur_extent = eval.extent;
                 rs.cur_size_gain = eval.size_gain;
             }
+            if rs.cur_diffuse > 0. && eval.diffuse == 0. {
+                rs.diffuse_ap.clear();
+            }
             rs.cur_diffuse = eval.diffuse;
         }
     }
@@ -2008,3 +2088,4 @@ fn ray_crossing_does_not_predict_through_the_listener() {
         "{dir:?} -> {forecast:?}"
     );
 }
+

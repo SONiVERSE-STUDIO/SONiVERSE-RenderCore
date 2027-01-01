@@ -1,4 +1,7 @@
 //! Calibrated D1 rendering with optional R3 direct-path trajectories.
+#[path = "parallel.rs"]
+mod parallel;
+
 use crate::{
     Settings,
     adm::{AdmScene, Route, ZONE_NO_BACK, ZONE_NO_SIDES, ZONE_NO_TOP},
@@ -1492,6 +1495,7 @@ impl AlignedLfe {
 }
 
 pub struct Renderer {
+    workers: Vec<parallel::Worker>,
     direct_rays: bool,
     input_channels: usize,
     hrtf: Arc<PreparedHrtf>,
@@ -1521,6 +1525,17 @@ pub struct Renderer {
 
 impl Renderer {
     pub fn new(scene: &AdmScene, settings: &Settings) -> Result<Self> {
+        Self::build(scene, settings, false)
+    }
+
+    /// Producer-thread renderer for dense scenes. Uses the same arithmetic
+    /// and latency. The caller waits for the current hop, so keep this
+    /// instance off the hardware callback.
+    pub fn new_parallel(scene: &AdmScene, settings: &Settings) -> Result<Self> {
+        Self::build(scene, settings, true)
+    }
+
+    fn build(scene: &AdmScene, settings: &Settings, parallel: bool) -> Result<Self> {
         ensure!(scene.channels > 0, "ADM 场景输入声道数为 0");
         ensure!(scene.sample_rate == 48000, "expected 48 kHz PCM");
         for route in &scene.routes {
@@ -1558,10 +1573,11 @@ impl Renderer {
                 RouteState::append(&mut routes, r, has_rears, i, true);
             }
         }
-        Ok(Self {
+        let make = |routes, aligned_lfe| Self {
+            workers: Vec::new(),
             direct_rays: settings.d1_direct_rays,
             input_channels: scene.channels,
-            hrtf,
+            hrtf: hrtf.clone(),
             lfe_gain_linear,
             aligned_lfe,
             routes,
@@ -1582,7 +1598,14 @@ impl Renderer {
             xr_im: [0.0; SPEC_LEN],
             sub_l: [0.0; SUB_HOP],
             sub_r: [0.0; SUB_HOP],
-        })
+        };
+        let mut renderer = make(routes, aligned_lfe);
+        if parallel
+            && scene.routes.iter().filter(|r| !r.lfe).count() >= 64
+        {
+            parallel::configure(&mut renderer, || make(Vec::new(), None));
+        }
+        Ok(renderer)
     }
 
     pub fn input_channels(&self) -> usize {
@@ -1649,8 +1672,14 @@ impl Renderer {
         self.sub_l.fill(0.0);
         self.sub_r.fill(0.0);
 
+        for worker in &self.workers {
+            worker.submit(&self.in_fifo, sub_sec);
+        }
         for route_idx in 0..self.routes.len() {
             self.render_route_subblock(route_idx, sub_sec);
+        }
+        for worker in &self.workers {
+            worker.mix(&mut self.sub_l, &mut self.sub_r);
         }
         if let Some(lfe) = &mut self.aligned_lfe {
             let offset = self.subblocks_run as usize * SUB_HOP % MIX_PAD;

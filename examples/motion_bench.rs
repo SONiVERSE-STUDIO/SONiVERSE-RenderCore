@@ -68,7 +68,11 @@ fn stats(label: &str, ns: &mut [u128]) {
         .count();
     println!(
         "{label} n={} p50_ms={:.6} p95_ms={:.6} p99_ms={:.6} max_ms={:.6} misses={misses}",
-        ns.len(), ms(50), ms(95), ms(99), ms(100)
+        ns.len(),
+        ms(50),
+        ms(95),
+        ms(99),
+        ms(100)
     );
 }
 
@@ -76,7 +80,13 @@ fn run(scene: &AdmScene, input: &[f32], rays: bool) -> u64 {
     let settings = Settings {
         d1_direct_rays: rays,
     };
-    let mut renderer = Renderer::new(scene, &settings).unwrap();
+    let parallel = std::env::args().any(|arg| arg == "--parallel");
+    let mut renderer = if parallel {
+        Renderer::new_parallel(scene, &settings)
+    } else {
+        Renderer::new(scene, &settings)
+    }
+    .unwrap();
     let mut pcm = Vec::with_capacity(FRAMES * 2);
     let mut output = [0.0; BLOCK * 2];
     let mut timings = [0; WARM + RUN];
@@ -98,8 +108,22 @@ fn run(scene: &AdmScene, input: &[f32], rays: bool) -> u64 {
     let drain = fingerprint(&tail);
     pcm.extend_from_slice(&tail);
     let full = fingerprint(&pcm);
+    if parallel && std::env::args().any(|arg| arg == "--verify") {
+        let mut serial = Renderer::new(scene, &settings).unwrap();
+        let mut reference = vec![0.; FRAMES * 2];
+        serial.process_into(input, 0., &mut reference).unwrap();
+        reference.extend(serial.tail().unwrap());
+        assert_eq!(serial.delay(), renderer.delay());
+        assert_eq!(pcm.len(), reference.len());
+        assert!(
+            pcm.iter()
+                .zip(&reference)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+        println!("verified {} samples including tail", pcm.len());
+    }
     println!(
-        "routes={} r3={rays} delay_frames={} pcm_frames={FRAMES} tail_frames={} \
+        "routes={} r3={rays} parallel={parallel} delay_frames={} pcm_frames={FRAMES} tail_frames={} \
          fnv64_pcm={body:016x} fnv64_tail={drain:016x} fnv64_full={full:016x}",
         scene.channels,
         renderer.delay(),
